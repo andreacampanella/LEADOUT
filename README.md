@@ -30,14 +30,21 @@ C:\LEADOUT\MOUNT
 
 `MOUNT` loads the packet driver, gets an address with DHCP, starts `LEADOUT`, and gives the CD a drive letter. If `MOUNT` does not find the board, give its address: `MOUNT 192.168.1.40`. See `package/README.TXT` for the options of `LEADOUT`.
 
+`MOUNT` gives the options in the variable `LEADOUTOPT` to `LEADOUT`. The most important option is `/P:n`, the number of 1 KB frames that the board sends for one request (1 to 16, default 16). Use `/P:3` if the PC restarts or freezes when it reads from a board on a network cable:
+
+```
+SET LEADOUTOPT=/P:3
+C:\LEADOUT\MOUNT
+```
+
 ![LEADOUT finds the board, installs as LEADOUT1, and SHSUCDX gives the disc drive E:](docs/mount.png)
 
 ## How it works
 
 1. `LEADOUT.COM` finds the packet driver at INT 60h to 80h.
 2. It sends a DISCOVER broadcast. The board answers with an OFFER: the disc name, its size and the track list. If the broadcast does not reach the board (Wi-Fi access points drop it), `LEADOUT` waits for the board's ANNOUNCE and sends the DISCOVER to the board directly.
-3. It installs a CD-ROM device driver in the DOS device chain and stays resident (about 8.5 KB, plus a 16 KB read-ahead buffer).
-4. When a program reads from the CD, SHSUCDX calls the driver. The driver sends a READ request and waits for the data, in parts of 1 KB. It asks again for the parts that get lost. A small read fetches a whole 16 KB block, and the next reads come from that buffer, as from a drive of its own.
+3. It installs a CD-ROM device driver in the DOS device chain and stays resident (about 8.8 KB, plus a 16 KB read-ahead buffer).
+4. When a program reads from the CD, SHSUCDX calls the driver. The driver sends a READ request and waits for the data, in parts of 1 KB. It asks again for the parts that get lost. With `/P:n`, it asks for `n` parts at a time, so that the board does not send more frames back to back than the packet driver can hold. It refuses a part whose UDP length does not fit in the frame or whose UDP checksum is wrong, and asks for that part again. A small read fetches a whole 16 KB block, and the next reads come from that buffer, as from a drive of its own.
 
 The client answers ARP requests itself. It needs no TCP/IP stack.
 

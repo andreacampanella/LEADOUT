@@ -13,7 +13,7 @@ typedef unsigned char  u8;
 typedef unsigned short u16;
 typedef unsigned long  u32;
 
-#define VERSION_STR     "0.16"
+#define VERSION_STR     "0.17"
 #define PROTO_VERSION   2
 #define PORT_N          0x3009u         /* port 2352 in network byte order */
 #define TOC_MAX         99
@@ -146,6 +146,10 @@ extern struct info info;                /* cdrom.c */
 extern u16 cache_sectors, cache_off;    /* cdrom.c: the read-ahead buffer */
 extern u8  my_mac[6], my_ip[4], srv_ip[4], want_srv[4];     /* net.c */
 extern u16 h_ip, h_arp, block_max;
+extern u8  part_max;                    /* /P:n, parts (frames) per READ request */
+extern u16 seq;                         /* the sequence number of the last request */
+extern u8  stats_tag[4];                /* marks the two counters below for LEADOUT /CHECK */
+extern u16 rx_bad_len, rx_bad_sum;      /* frames from a server that LEADOUT refused */
 extern u8  pkt_int;
 extern u8  txbuf[];                     /* the frame being built; body at txbuf + NCD_BODY */
 extern u8  rep_buf[16];                 /* body of the last control reply */

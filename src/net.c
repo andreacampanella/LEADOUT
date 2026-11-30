@@ -16,10 +16,17 @@ u8  srv_ip[4] = {0};
 u8  want_srv[4] = {0};                /* /S:a.b.c.d, 0 = any server */
 u16 h_ip = 0, h_arp = 0;
 u16 block_max = BLOCK_MAX;              /* /B:n, sectors per request */
+u8  part_max = 16;                      /* /P:n, parts (frames) per request, 16 = all at once */
 u8  pkt_int = 0x60;
 
-static u16 seq = 0;
+u16 seq = 0;                            /* init.c starts it at the timer count */
 static u16 ip_id = 0;
+
+/* Frames with the LEADIN mark that LEADOUT refused: a length that does not
+ * fit in the frame, or a wrong UDP checksum. LEADOUT /CHECK shows them. */
+u8  stats_tag[4] = {'L', 'O', 'S', '1'};
+u16 rx_bad_len = 0;
+u16 rx_bad_sum = 0;
 
 static volatile u8  rx_mode = 0;        /* 0 idle, 1 discover, 2 read, 3 control */
 static volatile u8  reply_ok = 0;
@@ -108,12 +115,40 @@ static int ip_equal(const u8 *a, const u8 *b)
     return W(a) == W(b) && W(a + 2) == W(b + 2);
 }
 
+/* Check the UDP checksum of the frame in rxbuf. ulen is the UDP length,
+ * and it fits in the frame. Returns 1 if the checksum is right, or if the
+ * sender did not make one (0). The words are added as the PC reads them:
+ * the ones' complement sum does not depend on the byte order. */
+static int udp_sum_ok(u16 ulen)
+{
+    const u8 *p = rxbuf + IP_HDR + 20;      /* the UDP header */
+    u32 sum;
+    u16 i;
+
+    if (W(p + 6) == 0)
+        return 1;
+    sum = 0x1100;                           /* protocol 17 */
+    sum += W(p + 4);                        /* UDP length */
+    sum += W(rxbuf + IP_SRC);
+    sum += W(rxbuf + IP_SRC + 2);
+    sum += W(rxbuf + IP_DST);
+    sum += W(rxbuf + IP_DST + 2);
+    for (i = 0; i + 1 < ulen; i += 2)
+        sum += W(p + i);
+    if (ulen & 1)
+        sum += p[ulen - 1];
+    sum = (sum & 0xFFFF) + (sum >> 16);
+    sum = (sum & 0xFFFF) + (sum >> 16);
+    return (u16)sum == 0xFFFF;
+}
+
 /* ------------------------------------------------------------------------
  * Receive: called by the packet driver upcall for each complete frame.
  * ---------------------------------------------------------------------- */
 void rx_process(u16 len)
 {
     u16 t = W(rxbuf + ETH_TYPE);
+    u16 ulen;
 
     if (t == ETH_ARP_N) {
         if (len < 42)
@@ -144,6 +179,18 @@ void rx_process(u16 len)
         return;
     if (W(rxbuf + NCD_HDR) != 0x434E || W(rxbuf + NCD_HDR + 2) != 0x0144)  /* "NCD",1 */
         return;
+    /* Do not trust the frame further than it reaches: the UDP length must
+     * fit in the bytes that came, and the checksum must be right. Without
+     * this, a damaged frame gives old bytes from rxbuf to DOS as CD data. */
+    ulen = SWAP16(W(rxbuf + UDP_LEN));
+    if (ulen < 16 || ulen > len - (IP_HDR + 20)) {
+        rx_bad_len++;
+        return;
+    }
+    if (!udp_sum_ok(ulen)) {
+        rx_bad_sum++;
+        return;
+    }
     if (rxbuf[NCD_HDR + 4] == T_ANNOUNCE) {     /* broadcast from a server */
         if (!ann_want || ann_got)
             return;
@@ -165,7 +212,7 @@ void rx_process(u16 len)
             return;
         if (want_srv[0] && !ip_equal(rxbuf + IP_SRC, want_srv))
             return;                             /* another server */
-        n = SWAP16(W(rxbuf + UDP_LEN));
+        n = ulen;
         if (n <= 16)
             return;
         n -= 16;
@@ -175,6 +222,8 @@ void rx_process(u16 len)
         ncopy(srv_ip, rxbuf + IP_SRC, 4);
         fzero((void far *)&info, sizeof(info));
         ncopy(&info, rxbuf + NCD_BODY, n);
+        if (info.ntracks > TOC_MAX)             /* the track list holds TOC_MAX tracks */
+            info.ntracks = TOC_MAX;
         reply_ok = 1;
     } else if (rxbuf[NCD_HDR + 4] == (T_READ | T_REPLY)) {  /* DATA */
         u16 part, bit;
@@ -184,7 +233,7 @@ void rx_process(u16 len)
             rd_err = rxbuf[NCD_HDR + 5];
             return;
         }
-        if (SWAP16(W(rxbuf + UDP_LEN)) < 8 + 12 + 1024)
+        if (ulen < 8 + 12 + 1024)
             return;
         part = rxbuf[NCD_BODY];
         if (part >= 16)
@@ -202,7 +251,9 @@ void rx_process(u16 len)
         u16 n;
         if (!ip_equal(rxbuf + IP_SRC, srv_ip))
             return;
-        n = SWAP16(W(rxbuf + UDP_LEN)) - 16;
+        n = ulen - 16;
+        if (n > RX_MAX - NCD_BODY)              /* never read past rxbuf */
+            n = RX_MAX - NCD_BODY;
         if (rep_dst) {
             if (n > rep_max)
                 n = rep_max;
@@ -414,12 +465,28 @@ int net_read(u32 lba, u8 count, u8 far *buf)
      * is bad for a moment. The tries alone are not enough either, with a
      * slow server. */
     t_begin = ticks();
-    for (tries = 0; ; tries++) {
-        u16 t0, missing, m;
+    for (tries = 0; ; ) {
+        u16 t0, missing, m, had;
         u8 last;
         if (tries >= RETRIES && (u16)(ticks() - t_begin) >= READ_TICKS)
             break;
-        missing = rd_want & ~rd_mask;           /* missing parts only */
+        had = rd_mask;
+        missing = rd_want & ~had;               /* missing parts only */
+        if (!missing) {                         /* the last part came after the check below */
+            rx_mode = 0;
+            return 0;
+        }
+        if (part_max < 16) {                    /* /P:n: the first n missing parts only */
+            u16 keep = 0;
+            u8 n = 0;
+            for (m = 1; m && n < part_max; m <<= 1) {
+                if (missing & m) {
+                    keep |= m;
+                    n++;
+                }
+            }
+            missing = keep;
+        }
         for (last = 15, m = 0x8000; !(missing & m); m >>= 1)
             last--;
         rd_last = last;
@@ -445,6 +512,14 @@ int net_read(u32 lba, u8 count, u8 far *buf)
             if (rd_short)
                 break;                          /* ask again at once */
         } while ((u16)(ticks() - t0) < TIMEOUT_TICKS);
+        /* A request that brought parts is not a failed try. With /P:n a
+         * read needs many requests, and each one starts the count again. */
+        if (rd_mask != had) {
+            tries = 0;
+            t_begin = ticks();
+        } else {
+            tries++;
+        }
     }
     rx_mode = 0;
     return -1;

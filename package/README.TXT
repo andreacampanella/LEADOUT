@@ -1,4 +1,4 @@
-LEADOUT 0.16 - network CD-ROM for DOS
+LEADOUT 0.17 - network CD-ROM for DOS
 =====================================
 
 LEADOUT lets this PC use CD images (ISO, BIN/CUE, MDF/MDS) from a LEADIN
@@ -35,6 +35,10 @@ MOUNT THE NETWORK CD
 
   To mount the CD at every start, add this line at the end of
   C:\AUTOEXEC.BAT:
+    CALL C:\LEADOUT\MOUNT
+
+  To give options to LEADOUT through MOUNT, set LEADOUTOPT first:
+    SET LEADOUTOPT=/P:3
     CALL C:\LEADOUT\MOUNT
 
   For another network card, change the E100BPKT line in MOUNT.BAT.
@@ -74,12 +78,13 @@ TEST THE MUSIC
 
 LEADOUT COMMAND LINE
 
-  LEADOUT [a.b.c.d] [/S:a.b.c.d] [/D:name] [/B:n] [/C:n] [/H:0]
+  LEADOUT [a.b.c.d] [/S:a.b.c.d] [/D:name] [/B:n] [/C:n] [/P:n] [/H:0]
   LEADOUT /CHECK
   LEADOUT /DISC[:n]
 
   a.b.c.d  IP address of this PC. Without it, LEADOUT reads the IPADDR
-           line from the file that MTCPCFG points to.
+           line from the file that MTCPCFG points to. It must not be
+           the address of the board.
   /S:a.b.c.d  use only the server at this address. Without it, LEADOUT
            uses the first server that answers. MOUNT a.b.c.d does this.
   /D:name  device name (default LEADOUT1)
@@ -88,6 +93,13 @@ LEADOUT COMMAND LINE
   /C:n     read-ahead buffer, 0 to 8 sectors (default 8, 16 KB). A small
            read fetches a whole block, and the next reads come from the
            buffer. /C:0 turns it off and saves 16 KB of memory
+  /P:n     frames per network request, 1 to 16 (default 16). One frame
+           holds 1 KB, and a block of 8 sectors is 16 frames. With /P:n
+           the board sends n frames and then waits for the next
+           request. Use /P:3 if the PC restarts or freezes when it
+           reads the CD from a board on a network cable. E100BPKT has
+           room for 3 frames that arrive back to back. /P:1 is the
+           safest and the slowest
   /H:0     no heartbeat. Use it when videos or sound freeze in a game
            that plays CD music, on a PCI sound card. The board then stops
            the CD music when this PC is silent for the auto stop time
@@ -97,6 +109,11 @@ LEADOUT COMMAND LINE
   /CHECK   only reports what is loaded, as the exit code:
            0 = nothing, 1 = packet driver, 2 = LEADOUT,
            3 = LEADOUT and SHSUCDX or MSCDEX
+           With LEADOUT loaded, it also shows "Frames refused": the
+           frames from the board that LEADOUT did not accept, because
+           the length or the checksum was wrong. LEADOUT asks for
+           these parts again. Numbers above 0 show a network card or
+           a packet driver that damages data
 
   Exit codes of LEADOUT: 0 = installed, 1 = wrong command line or no IP
   address, 2 = no packet driver, 3 = no server, 4 = already loaded.
@@ -117,6 +134,11 @@ MUSIC STOPS WHEN THE PC IS OFF
 
 NOTES
 
+  - This PC and the board must have different IP addresses. With the
+    same address, reads fail and the PC can restart.
+  - Do not load LEADOUT or the packet driver with LH (LOADHIGH).
+  - If the PC restarts in MOUNT at the DHCP step, do not use DHCP. Give
+    this PC a fixed address, as in "MOUNT THE NETWORK CD".
   - While LEADOUT is loaded, mTCP programs (PING, DHCP) cannot use the
     network, because LEADOUT uses the packet driver. Use them before
     MOUNT.

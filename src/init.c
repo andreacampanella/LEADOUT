@@ -79,7 +79,7 @@ static u8 use_heartbeat = 1;           /* /H:0 turns the timer hook off */
 
 static void usage(void)
 {
-    puts_("Usage: LEADOUT [a.b.c.d] [/S:a.b.c.d] [/D:name] [/B:n] [/C:n] [/H:0]\n"
+    puts_("Usage: LEADOUT [a.b.c.d] [/S:a.b.c.d] [/D:name] [/B:n] [/C:n] [/P:n] [/H:0]\n"
           "       LEADOUT /CHECK\n"
           "       LEADOUT /DISC[:n]\n"
           "  a.b.c.d  IP address of this PC. Without it, LEADOUT reads the\n"
@@ -89,6 +89,8 @@ static void usage(void)
           "  /D       device name for SHSUCDX (default LEADOUT1)\n"
           "  /B       sectors per request, 1-8 (default 8)\n"
           "  /C       read-ahead buffer in sectors, 0-8 (default 8, 16 KB)\n"
+          "  /P       frames per request, 1-16 (default 16). /P:1 makes the\n"
+          "           server send one frame, then wait for the next request\n"
           "  /H:0     no heartbeat from the timer interrupt\n"
           "  /DISC    list the discs on the server and insert one\n"
           "           (/DISC:n inserts disc n, /DISC:0 ejects)\n"
@@ -199,6 +201,11 @@ static int parse_cmdline(void)
             if (!parse_num(&p, &v) || v < 1 || v > BLOCK_MAX)
                 usage();
             block_max = v;
+        } else if (p[0] == 'P' && p[1] == ':') {
+            p += 2;
+            if (!parse_num(&p, &v) || v < 1 || v > 16)
+                usage();
+            part_max = (u8)v;
         } else if (p[0] == 'H' && p[1] == ':' && (p[2] == '0' || p[2] == '1')) {
             use_heartbeat = p[2] - '0';
             p += 3;
@@ -555,15 +562,27 @@ static void release_type(u16 handle)
 static void check_and_quit(void)
 {
     int level = 0;
+    u8 far *res;
     if (find_pktdrv()) {
         level = 1;
         puts_("Packet driver: loaded\n");
     } else {
         puts_("Packet driver: not loaded\n");
     }
-    if (leadout_loaded()) {
+    res = leadout_loaded();
+    if (res) {
+        u16 rs = FP_SEG(res);
+        u8 far *tag = MK_FP(rs, (u16)stats_tag);
         level = 2;
         puts_("LEADOUT: loaded\n");
+        /* The resident copy has the same layout if its mark is at the same place. */
+        if (tag[0] == 'L' && tag[1] == 'O' && tag[2] == 'S' && tag[3] == '1') {
+            puts_("Frames refused: ");
+            put_dec(*(u16 far *)MK_FP(rs, (u16)&rx_bad_len));
+            puts_(" wrong length, ");
+            put_dec(*(u16 far *)MK_FP(rs, (u16)&rx_bad_sum));
+            puts_(" wrong checksum\n");
+        }
         if (cd_extension_loaded()) {
             level = 3;
             puts_("SHSUCDX/MSCDEX: loaded\n");
@@ -741,6 +760,7 @@ void init_main(void)
         quit(4);
     }
     get_own_ip(flags);
+    seq = ticks();                      /* not the same numbers after each start */
     open_packet_driver();
     find_server();
     install();

@@ -9,6 +9,7 @@ LEADOUT is a TSR that acts as a CD-ROM device driver for SHSUCDX or MSCDEX.
 - The client sends DISCOVER as a broadcast to 255.255.255.255.
 - All other messages are unicast.
 - Each UDP payload is at most 1036 bytes. This fits in one Ethernet frame, so IP fragmentation does not occur.
+- The client checks the UDP checksum of each reply. It accepts a checksum of 0 (no checksum). It ignores a reply with a wrong checksum, or with a UDP length that does not fit in the frame.
 - The client answers ARP requests for its own IP address. The client learns the MAC address of the server from the OFFER packet, so the client never sends ARP requests.
 
 ## Byte order
@@ -65,6 +66,8 @@ The Red Book addresses already include the 150-frame (2-second) offset. The clie
 | 15     | 1    | disc ID (optional, version 0.5): the disc ID from the last OFFER |
 
 The server replies with two DATA packets for each sector. If the part mask is present, the server sends only the parts whose bits are set. If the request has no part mask, the server sends all parts.
+
+The client also uses the part mask to limit how many DATA packets the server sends back to back. With `LEADOUT /P:n`, a request asks for the first `n` missing parts only. When they are in, the client sends the next request with the same `seq`, the same sector range and a new part mask. A server needs no change for this.
 
 ### 0x82 DATA (server to client)
 
